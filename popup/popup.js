@@ -1,9 +1,4 @@
-// ========================================================
-// Vanity - Popup Logic
-// ========================================================
-
 const DEFAULT_SETTINGS = {
-  enabled: true,
   lastMessagesPreview: true,
   allMessages: false,
   userNames: false,
@@ -13,12 +8,18 @@ const DEFAULT_SETTINGS = {
   blurStrength: 5,
   unblurDelay: 0.4,
   autoLockMinutes: 0,
-  lockPassword: "",
+  lockPassword: '',
   isLocked: false
 };
 
+// Fallback in-memory store allows standalone browser preview outside chrome-extension://.
+const hasChromeStorage = typeof chrome !== 'undefined' && chrome.storage && chrome.storage.sync;
+const memoryStore = { ...DEFAULT_SETTINGS };
+
 document.addEventListener('DOMContentLoaded', () => {
-  const toggleEnabled = document.getElementById('toggle-enabled');
+  const popupMain = document.getElementById('popup-main');
+  const popupStatus = document.getElementById('popup-status');
+
   const toggleLastMessagesPreview = document.getElementById('toggle-lastMessagesPreview');
   const toggleAllMessages = document.getElementById('toggle-allMessages');
   const toggleUserNames = document.getElementById('toggle-userNames');
@@ -41,119 +42,266 @@ document.addEventListener('DOMContentLoaded', () => {
   const btnSavePwd = document.getElementById('btn-save-pwd');
   const pwdMsg = document.getElementById('pwd-msg');
 
-  // 1. Settings Drawer Toggle
-  btnToggleSettings.addEventListener('click', () => {
-    settingsPanel.classList.add('open');
-  });
+  let statusTimer = null;
+  let blurWriteTimer = null;
+  let delayWriteTimer = null;
+  let currentHasPassword = false;
+  let currentIsLocked = false;
 
-  btnCloseSettings.addEventListener('click', () => {
-    settingsPanel.classList.remove('open');
-  });
-
-  // 2. Load stored settings
-  chrome.storage.sync.get(DEFAULT_SETTINGS, (settings) => {
-    toggleEnabled.checked = settings.enabled;
-    toggleLastMessagesPreview.checked = settings.lastMessagesPreview;
-    toggleAllMessages.checked = settings.allMessages;
-    toggleUserNames.checked = settings.userNames;
-    toggleProfilePictures.checked = settings.profilePictures;
-    toggleMediaPreview.checked = settings.mediaPreview;
-    toggleTextInput.checked = settings.textInput;
-
-    const autoMinutes = settings.autoLockMinutes || 0;
-    toggleAutolock.checked = autoMinutes > 0;
-    inputAutolock.value = autoMinutes > 0 ? autoMinutes : 10;
-
-    rangeBlur.value = settings.blurStrength || 5;
-    labelBlurVal.textContent = `${settings.blurStrength || 5}px`;
-
-    const delayVal = settings.unblurDelay !== undefined ? settings.unblurDelay : 0.4;
-    rangeDelay.value = delayVal;
-    labelDelayVal.textContent = `${delayVal} detik`;
-
-    inputPassword.value = settings.lockPassword || '';
-  });
-
-  function saveSetting(key, value) {
-    chrome.storage.sync.set({ [key]: value });
+  async function hashPassword(raw) {
+    if (typeof crypto !== 'undefined' && crypto.subtle) {
+      const bytes = new TextEncoder().encode(raw);
+      const digest = await crypto.subtle.digest('SHA-256', bytes);
+      const hex = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+      return `sha256:${hex}`;
+    }
+    return raw;
   }
 
-  // 3. Event Listeners for toggles
-  toggleEnabled.addEventListener('change', () => {
-    saveSetting('enabled', toggleEnabled.checked);
-  });
+  function showStatus(message, isError = false) {
+    if (statusTimer) clearTimeout(statusTimer);
+    popupStatus.textContent = message;
+    popupStatus.classList.toggle('is-error', isError);
+    popupStatus.hidden = false;
+    if (!isError) {
+      statusTimer = setTimeout(() => {
+        popupStatus.hidden = true;
+      }, 2500);
+    }
+  }
 
-  toggleLastMessagesPreview.addEventListener('change', () => {
-    saveSetting('lastMessagesPreview', toggleLastMessagesPreview.checked);
-  });
+  function readSettings(callback) {
+    if (!hasChromeStorage) {
+      callback({ ...memoryStore });
+      return;
+    }
+    chrome.storage.sync.get(DEFAULT_SETTINGS, (items) => {
+      if (chrome.runtime.lastError) {
+        showStatus('Gagal memuat pengaturan dari penyimpanan browser.', true);
+        callback({ ...DEFAULT_SETTINGS });
+        return;
+      }
+      callback(items);
+    });
+  }
 
-  toggleAllMessages.addEventListener('change', () => {
-    saveSetting('allMessages', toggleAllMessages.checked);
-  });
+  function writeSettings(patch, onDone) {
+    if (!hasChromeStorage) {
+      Object.assign(memoryStore, patch);
+      if (onDone) onDone();
+      return;
+    }
+    chrome.storage.sync.set(patch, () => {
+      if (chrome.runtime.lastError) {
+        showStatus('Gagal menyimpan perubahan. Coba lagi.', true);
+        return;
+      }
+      if (onDone) onDone();
+    });
+  }
 
-  toggleUserNames.addEventListener('change', () => {
-    saveSetting('userNames', toggleUserNames.checked);
-  });
+  function syncAutolockState(enabled) {
+    inputAutolock.disabled = !enabled;
+  }
 
-  toggleProfilePictures.addEventListener('change', () => {
-    saveSetting('profilePictures', toggleProfilePictures.checked);
-  });
+  function syncPasswordControls(justSaved = false) {
+    if (currentIsLocked && currentHasPassword) {
+      inputPassword.disabled = true;
+      btnSavePwd.disabled = true;
+      inputPassword.value = '';
+      inputPassword.placeholder = 'Layar sedang terkunci';
+      pwdMsg.classList.remove('is-saved');
+      pwdMsg.textContent = 'Buka kunci layar WhatsApp terlebih dahulu untuk mengubah password.';
+      return;
+    }
 
-  toggleMediaPreview.addEventListener('change', () => {
-    saveSetting('mediaPreview', toggleMediaPreview.checked);
-  });
+    inputPassword.disabled = false;
+    btnSavePwd.disabled = false;
+    inputPassword.placeholder = currentHasPassword
+      ? 'Password baru (kosongkan untuk hapus)'
+      : 'Kosongkan jika tanpa password';
+    pwdMsg.classList.toggle('is-saved', justSaved);
+    if (justSaved) {
+      pwdMsg.textContent = currentHasPassword
+        ? 'Password disimpan.'
+        : 'Password dihapus (kunci tanpa PIN).';
+    } else {
+      pwdMsg.textContent = currentHasPassword
+        ? 'Password aktif untuk kunci layar.'
+        : 'Belum ada password aktif (kunci tanpa PIN).';
+    }
+  }
 
-  toggleTextInput.addEventListener('change', () => {
-    saveSetting('textInput', toggleTextInput.checked);
-  });
+  function formatDelay(value) {
+    return `${Number(value).toFixed(1)} detik`;
+  }
 
-  toggleAutolock.addEventListener('change', () => {
-    const minutes = toggleAutolock.checked ? parseInt(inputAutolock.value, 10) || 10 : 0;
-    saveSetting('autoLockMinutes', minutes);
-  });
+  function openDrawer() {
+    settingsPanel.hidden = false;
+    popupMain.inert = true;
+    btnToggleSettings.setAttribute('aria-expanded', 'true');
+    btnCloseSettings.focus();
+  }
 
-  inputAutolock.addEventListener('change', () => {
-    if (toggleAutolock.checked) {
-      const minutes = Math.max(1, parseInt(inputAutolock.value, 10) || 10);
-      inputAutolock.value = minutes;
-      saveSetting('autoLockMinutes', minutes);
+  function closeDrawer() {
+    settingsPanel.hidden = true;
+    popupMain.inert = false;
+    btnToggleSettings.setAttribute('aria-expanded', 'false');
+    btnToggleSettings.focus();
+  }
+
+  btnToggleSettings.addEventListener('click', openDrawer);
+  btnCloseSettings.addEventListener('click', closeDrawer);
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !settingsPanel.hidden) {
+      e.preventDefault();
+      e.stopPropagation();
+      closeDrawer();
     }
   });
 
-  // Blur Strength Slider
-  rangeBlur.addEventListener('input', () => {
-    const val = rangeBlur.value;
-    labelBlurVal.textContent = `${val}px`;
-    saveSetting('blurStrength', parseInt(val, 10));
+  readSettings((settings) => {
+    toggleLastMessagesPreview.checked = Boolean(settings.lastMessagesPreview);
+    toggleAllMessages.checked = Boolean(settings.allMessages);
+    toggleUserNames.checked = Boolean(settings.userNames);
+    toggleProfilePictures.checked = Boolean(settings.profilePictures);
+    toggleMediaPreview.checked = Boolean(settings.mediaPreview);
+    toggleTextInput.checked = Boolean(settings.textInput);
+
+    const autoMinutes = Number(settings.autoLockMinutes) || 0;
+    toggleAutolock.checked = autoMinutes > 0;
+    inputAutolock.value = autoMinutes > 0 ? autoMinutes : 10;
+    syncAutolockState(toggleAutolock.checked);
+
+    const blurVal = Number(settings.blurStrength) || 5;
+    rangeBlur.value = blurVal;
+    labelBlurVal.textContent = `${blurVal}px`;
+
+    const rawDelay = Number(settings.unblurDelay);
+    const delayVal = Number.isFinite(rawDelay) ? rawDelay : 0.4;
+    rangeDelay.value = delayVal;
+    labelDelayVal.textContent = formatDelay(delayVal);
+
+    currentIsLocked = Boolean(settings.isLocked);
+    currentHasPassword = Boolean(settings.lockPassword && settings.lockPassword.trim() !== '');
+    inputPassword.value = '';
+    syncPasswordControls(false);
   });
 
-  // Delay Slider
+  const blurToggleBindings = [
+    [toggleLastMessagesPreview, 'lastMessagesPreview'],
+    [toggleAllMessages, 'allMessages'],
+    [toggleUserNames, 'userNames'],
+    [toggleProfilePictures, 'profilePictures'],
+    [toggleMediaPreview, 'mediaPreview'],
+    [toggleTextInput, 'textInput']
+  ];
+
+  blurToggleBindings.forEach(([el, key]) => {
+    el.addEventListener('change', () => {
+      writeSettings({ [key]: el.checked });
+    });
+  });
+
+  if (hasChromeStorage) {
+    chrome.storage.onChanged.addListener((changes, namespace) => {
+      if (namespace !== 'sync') return;
+      blurToggleBindings.forEach(([el, key]) => {
+        if (changes[key] !== undefined) {
+          el.checked = Boolean(changes[key].newValue);
+        }
+      });
+      let passwordStateChanged = false;
+      if (changes.isLocked !== undefined) {
+        currentIsLocked = Boolean(changes.isLocked.newValue);
+        passwordStateChanged = true;
+      }
+      if (changes.lockPassword !== undefined) {
+        const nextPwd = changes.lockPassword.newValue;
+        currentHasPassword = Boolean(nextPwd && nextPwd.trim() !== '');
+        passwordStateChanged = true;
+      }
+      if (passwordStateChanged) {
+        syncPasswordControls(false);
+      }
+    });
+  }
+
+  toggleAutolock.addEventListener('change', () => {
+    syncAutolockState(toggleAutolock.checked);
+    const minutes = toggleAutolock.checked
+      ? Math.max(1, Math.min(120, parseInt(inputAutolock.value, 10) || 10))
+      : 0;
+    if (toggleAutolock.checked) inputAutolock.value = minutes;
+    writeSettings({ autoLockMinutes: minutes });
+  });
+
+  inputAutolock.addEventListener('change', () => {
+    const minutes = Math.max(1, Math.min(120, parseInt(inputAutolock.value, 10) || 10));
+    inputAutolock.value = minutes;
+    if (toggleAutolock.checked) {
+      writeSettings({ autoLockMinutes: minutes });
+    }
+  });
+
+  // Debounce slider writes to stay within Chrome's 120/min sync quota.
+  rangeBlur.addEventListener('input', () => {
+    const val = parseInt(rangeBlur.value, 10);
+    labelBlurVal.textContent = `${val}px`;
+    if (blurWriteTimer) clearTimeout(blurWriteTimer);
+    blurWriteTimer = setTimeout(() => writeSettings({ blurStrength: val }), 150);
+  });
+
+  rangeBlur.addEventListener('change', () => {
+    if (blurWriteTimer) clearTimeout(blurWriteTimer);
+    writeSettings({ blurStrength: parseInt(rangeBlur.value, 10) });
+  });
+
   rangeDelay.addEventListener('input', () => {
     const val = parseFloat(rangeDelay.value);
-    labelDelayVal.textContent = `${val.toFixed(2).replace(/\.00$/, '.0')} detik`;
-    saveSetting('unblurDelay', val);
+    labelDelayVal.textContent = formatDelay(val);
+    if (delayWriteTimer) clearTimeout(delayWriteTimer);
+    delayWriteTimer = setTimeout(() => writeSettings({ unblurDelay: val }), 150);
   });
 
-  // Password Setup
-  btnSavePwd.addEventListener('click', () => {
-    const pwd = inputPassword.value;
-    saveSetting('lockPassword', pwd);
-    pwdMsg.style.display = 'block';
-    setTimeout(() => {
-      pwdMsg.style.display = 'none';
-    }, 2000);
+  rangeDelay.addEventListener('change', () => {
+    if (delayWriteTimer) clearTimeout(delayWriteTimer);
+    writeSettings({ unblurDelay: parseFloat(rangeDelay.value) });
   });
 
-  // Lock Screen Now button
+  function savePassword() {
+    readSettings(async (latest) => {
+      currentIsLocked = Boolean(latest.isLocked);
+      currentHasPassword = Boolean(latest.lockPassword && latest.lockPassword.trim() !== '');
+      if (currentIsLocked && currentHasPassword) {
+        syncPasswordControls(false);
+        return;
+      }
+
+      const raw = inputPassword.value;
+      const storedValue = raw.trim() !== '' ? await hashPassword(raw) : '';
+      writeSettings({ lockPassword: storedValue }, () => {
+        inputPassword.value = '';
+        currentHasPassword = storedValue !== '';
+        syncPasswordControls(true);
+      });
+    });
+  }
+
+  btnSavePwd.addEventListener('click', savePassword);
+  inputPassword.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      savePassword();
+    }
+  });
+
   btnLockNow.addEventListener('click', () => {
-    chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-      if (tabs[0] && tabs[0].id) {
-        chrome.tabs.sendMessage(tabs[0].id, { action: 'LOCK_NOW' }, () => {
-          window.close();
-        });
-      } else {
-        saveSetting('isLocked', true);
+    writeSettings({ isLocked: true }, () => {
+      if (hasChromeStorage) {
         window.close();
+      } else {
+        showStatus('Layar WhatsApp Web dikunci (mode pratinjau).');
       }
     });
   });

@@ -1,17 +1,14 @@
 {
   "manifest_version": 3,
-  "name": "Vanity",
-  "version": "1.4.0",
-  "description": "Ekstensi privasi WhatsApp Web untuk menyamarkan pesan chat, preview pesan terakhir, foto profil, dan nama kontak.",
+  "name": "Veiln1ty",
+  "version": "1.0",
+  "description": "Samarkan pesan, pratinjau chat, media, nama kontak, dan foto profil di WhatsApp Web, lengkap dengan fitur kunci layar.",
   "permissions": [
     "storage"
   ],
-  "host_permissions": [
-    "https://web.whatsapp.com/*"
-  ],
   "action": {
     "default_popup": "popup/popup.html",
-    "default_title": "Vanity",
+    "default_title": "Veiln1ty",
     "default_icon": {
       "16": "icons/icon16.png",
       "32": "icons/icon32.png",
@@ -23,7 +20,8 @@
     "16": "icons/icon16.png",
     "32": "icons/icon32.png",
     "48": "icons/icon48.png",
-    "128": "icons/icon128.png"
+    "128": "icons/icon128.png",
+    "256": "icons/icon256.png"
   },
   "background": {
     "service_worker": "background.js"
@@ -45,13 +43,13 @@
   "commands": {
     "toggle-blur": {
       "suggested_key": {
-        "default": "Alt+Z"
+        "default": "Alt+X"
       },
-      "description": "Nyalakan / Matikan Privasi Blur"
+      "description": "Nyalakan / Matikan Blur Semua Pesan di Chat"
     },
     "lock-screen": {
       "suggested_key": {
-        "default": "Alt+X"
+        "default": "Alt+L"
       },
       "description": "Kunci Layar WhatsApp"
     }

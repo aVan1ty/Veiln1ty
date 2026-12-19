@@ -2,5 +2,10 @@
 Thumbs.db
 *.zip
 *.log
+*.bak
+*.orig.bak
+.env
 .vscode/
 .idea/
+__pycache__/
+node_modules/
